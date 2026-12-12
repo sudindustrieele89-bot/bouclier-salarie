@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pièce jointe - Bouclier du Salarié</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: #fff; font-family: Roboto, Arial, sans-serif; display: flex; justify-content: center; }
+  .carte { width: 100%; max-width: 520px; margin: 0; padding: 20px; background: #222; min-height: 100vh; text-align: center; }
+  h1 { color: #e53935; font-size: 20px; margin: 10px 0; }
+  img.logo { width: 140px; height: 140px; border-radius: 50%; border: 2px solid #ffee58; object-fit: cover; }
+  p { color: #bbb; font-size: 14px; line-height: 1.4; }
+  .code { display: inline-block; background: #333; color: #ffee58; font-weight: bold; letter-spacing: 3px; padding: 8px 16px; border-radius: 10px; margin: 6px 0 14px; font-size: 20px; }
+  label.choix, button { display: block; width: 100%; padding: 14px; margin: 12px 0; border: 0; border-radius: 24px; font-size: 16px; font-weight: bold; cursor: pointer; }
+  label.choix { background: #333; color: #fff; }
+  button#envoyer { background: #ffee58; color: #000; }
+  button#envoyer:disabled { opacity: .4; cursor: default; }
+  button#fermer { background: #1565c0; color: #fff; display: none; }
+  input[type=file] { display: none; }
+  #nom { color: #66bb6a; font-size: 14px; min-height: 20px; word-break: break-all; }
+  #etat { font-size: 15px; min-height: 22px; margin-top: 8px; }
+  .ok { color: #66bb6a; } .err { color: #ef5350; }
+  img#apercu { max-width: 100%; max-height: 220px; border-radius: 10px; margin-top: 6px; display: none; }
+</style>
+</head>
+<body>
+<div class="carte">
+  <img class="logo" src="logo.png" alt="" onerror="this.style.display='none'">
+  <h1>Joindre une photo ou un fichier</h1>
+  <p>Votre envoi reste anonyme. Il sera associé à votre signalement grâce à ce code :</p>
+  <div class="code" id="code">------</div>
+
+  <label class="choix" for="fichier">📷 Prendre une photo, choisir dans la galerie ou un fichier</label>
+  <input type="file" id="fichier" accept="image/*,application/pdf">
+  <div id="nom"></div>
+  <img id="apercu" alt="">
+
+  <button id="envoyer" disabled>Envoyer la pièce jointe</button>
+  <div id="etat"></div>
+  <button id="fermer">Fermer et revenir au formulaire</button>
+  <p style="font-size:12px">Conseil : évitez les photos où l'on peut vous reconnaître ou qui montrent vos coordonnées.</p>
+</div>
+
+<script>
+const URL_SCRIPT = "https://script.google.com/macros/s/AKfycbzi8G1D5SSeSJbCTj-QLl8FFjSy4iLshJm6vt2Jb1sCgWA0kqEF-yOjRkEiEv07WA26/exec";
+const MAX_COTE = 1600;      // taille max d'une photo (pixels)
+const MAX_OCTETS = 8 * 1024 * 1024;  // taille max avant envoi
+
+const params = new URLSearchParams(location.search);
+const code = (params.get("code") || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 12) || "SANS-CODE";
+document.getElementById("code").textContent = code;
+
+const champ = document.getElementById("fichier");
+const nom = document.getElementById("nom");
+const etat = document.getElementById("etat");
+const apercu = document.getElementById("apercu");
+const btn = document.getElementById("envoyer");
+const btnFermer = document.getElementById("fermer");
+let pret = null; // { base64, name }
+
+function message(texte, classe) { etat.textContent = texte; etat.className = classe || ""; }
+
+function lireBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1]);
+    r.onerror = () => reject(new Error("lecture"));
+    r.readAsDataURL(blob);
+  });
+}
+
+function reduireImage(fichier) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(fichier);
+    const img = new Image();
+    img.onload = () => {
+      let { width: w, height: h } = img;
+      const ratio = Math.min(1, MAX_COTE / Math.max(w, h));
+      w = Math.round(w * ratio); h = Math.round(h * ratio);
+      const canvas = document.createElement("canvas");
+      canvas.width = w; canvas.height = h;
+      canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+      // Redessiner dans un canvas supprime aussi les données cachées (GPS, modèle de téléphone)
+      canvas.toBlob(b => { URL.revokeObjectURL(url); b ? resolve(b) : reject(new Error("image")); }, "image/jpeg", 0.8);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("image")); };
+    img.src = url;
+  });
+}
+
+champ.addEventListener("change", async () => {
+  pret = null; btn.disabled = true; apercu.style.display = "none"; message("");
+  const f = champ.files[0];
+  if (!f) { nom.textContent = ""; return; }
+  nom.textContent = "Préparation de : " + f.name;
+  try {
+    let blob = f, nomFinal = f.name;
+    if (f.type.startsWith("image/")) {
+      blob = await reduireImage(f);
+      nomFinal = "photo.jpg";
+      apercu.src = URL.createObjectURL(blob);
+      apercu.style.display = "block";
+    }
+    if (blob.size > MAX_OCTETS) {
+      nom.textContent = "";
+      message("Fichier trop lourd (8 Mo maximum).", "err");
+      return;
+    }
+    pret = { base64: await lireBase64(blob), name: nomFinal };
+    nom.textContent = "✅ Prêt : " + nomFinal + " (" + Math.round(blob.size / 1024) + " Ko)";
+    btn.disabled = false;
+  } catch (e) {
+    nom.textContent = "";
+    message("Impossible de lire ce fichier. Essayez-en un autre.", "err");
+  }
+});
+
+btn.addEventListener("click", async () => {
+  if (!pret) return;
+  btn.disabled = true;
+  message("Envoi en cours…");
+  const donnees = {
+    type: "piece_jointe",
+    code: code,
+    description: "Pièce jointe du signalement " + code,
+    date: new Date().toISOString().slice(0, 10),
+    file_base64: pret.base64,
+    file_name: pret.name,
+    file_type: "application/octet-stream"
+  };
+  try {
+    const rep = await fetch(URL_SCRIPT, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(donnees)
+    });
+    const texte = await rep.text();
+    if (texte.trim().startsWith("ok")) {
+      message("✅ Pièce jointe envoyée. Vous pouvez revenir au formulaire.", "ok");
+      btn.style.display = "none";
+      btnFermer.style.display = "block";
+    } else {
+      message("Le serveur a refusé l'envoi : " + texte.slice(0, 120), "err");
+      btn.disabled = false;
+    }
+  } catch (e) {
+    message("Envoi non confirmé. Vérifiez votre connexion, puis réessayez.", "err");
+    btn.disabled = false;
+  }
+});
+
+btnFermer.addEventListener("click", () => {
+  window.close();
+  message("Vous pouvez fermer cet onglet pour revenir au formulaire.", "ok");
+});
+</script>
+</body>
+</html>
